@@ -3,7 +3,7 @@ name: Deploy to Server
 on:
   push:
     branches:
-      - main   # Deploy when code is pushed to main branch
+      - main   # Run when code is pushed to main branch
 
 jobs:
   deploy:
@@ -13,6 +13,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v3
 
+      # Copy files to server
       - name: Copy files to server
         uses: appleboy/scp-action@v0.1.7
         with:
@@ -21,14 +22,43 @@ jobs:
           key: ${{ secrets.SSH_PRIVATE_KEY }}
           source: "."
           target: "/home/ubuntu/app"
+        continue-on-error: false  # fail fast if copy fails
 
-      - name: Restart service
+      # SSH into server, pull code, and restart service with error handling
+      - name: Restart service with error handling
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.SERVER_IP }}
           username: ${{ secrets.SERVER_USER }}
           key: ${{ secrets.SSH_PRIVATE_KEY }}
           script: |
-            cd /home/ubuntu/app
-            git pull origin main || true
-            sudo systemctl restart myapp.service
+            set -e  # exit if any command fails
+            echo "==> Pulling latest code..."
+            cd /home/ubuntu/app || { echo "❌ App directory not found"; exit 1; }
+            git pull origin main || echo "⚠️ Git pull failed, continuing with existing code"
+            
+            echo "==> Restarting service..."
+            if sudo systemctl restart myapp.service; then
+              echo "✅ Service restarted successfully"
+            else
+              echo "❌ Failed to restart service"
+              sudo journalctl -u myapp.service --no-pager -n 20
+              exit 1
+            fi
+
+      # Optional: Health check
+      - name: Check if app is running
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.SERVER_IP }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          script: |
+            echo "==> Checking if service is active..."
+            if systemctl is-active --quiet myapp.service; then
+              echo "✅ myapp.service is running"
+            else
+              echo "❌ myapp.service is not running"
+              exit 1
+            fi
+
